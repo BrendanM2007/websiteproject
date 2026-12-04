@@ -13,6 +13,7 @@ set_site_information(
 )
 hide_debug_information()
 set_website_framed(False)
+set_website_style("98")
 
 
 """
@@ -49,6 +50,7 @@ class State:
     hidden_message: str
     error_message: str
     only_unlocked: bool
+    messages: list[str]
 
 
 def make_builds() -> list[Build]:
@@ -173,6 +175,25 @@ def index(state: State) -> Page:
         Button("Find My Build", budget),
         Button("Hide a Message", encode_page),
         Button("Build Gallery", gallery),
+        Button("My Progress", progress),
+        Button("My Messages", my_messages),
+        Button("About", about),
+    ])
+
+
+@route
+def about(state: State) -> Page:
+    """Explains what the site does and how the hiding works."""
+    return Page(state, [
+        "About PC Build Vault",
+        "1. Type your budget and what the PC is for.",
+        "2. The site picks the most expensive preset build you can afford.",
+        "3. The parts list is hidden inside an image. Solve the hint and "
+        "type the key to see it.",
+        "How it works: every pixel's color values are made even or odd to "
+        "store the 0s and 1s of the hidden text. The change is too small "
+        "to see.",
+        Button("Home", index),
     ])
 
 
@@ -280,6 +301,7 @@ def hide_message(state: State, hidden_message: str, secret_key: str) -> Page:
         state.error_message = "Fill in both boxes"
         return encode_page(state)
     state.error_message = ""
+    state.messages.append(hidden_message)
     return show_encoded(state)
 
 
@@ -301,12 +323,16 @@ def gallery(state: State) -> Page:
              CheckBox("only_unlocked", state.only_unlocked),
              "Only show unlocked",
              Button("Filter", filter_gallery)]
-    for build in state.builds:
+    for i in range(len(state.builds)):
+        build = state.builds[i]
         if build.unlocked:
             lines.append(build.name + " - $" + str(build.price)
                          + " - UNLOCKED: " + ", ".join(build.parts))
         elif not state.only_unlocked:
             lines.append(build.name + " - $" + str(build.price) + " - locked")
+        if build.unlocked or not state.only_unlocked:
+            lines.append(Button("Details: " + build.name, build_details,
+                                [Argument("build_index", i)]))
     lines.append(Button("Home", index))
     return Page(state, lines)
 
@@ -318,11 +344,94 @@ def filter_gallery(state: State, only_unlocked: bool) -> Page:
     return gallery(state)
 
 
+@route
+def build_details(state: State, build_index: int,
+                  only_unlocked: bool) -> Page:
+    """Shows one build's info and lets you try to unlock it."""
+    state.current_build = build_index
+    state.only_unlocked = only_unlocked
+    state.error_message = ""
+    build = state.builds[build_index]
+    status = "Locked"
+    if build.unlocked:
+        status = "Unlocked"
+    return Page(state, [
+        build.name,
+        "Tier: " + build.tier,
+        "Use case: " + build.use_case,
+        "Price: $" + str(build.price),
+        "Status: " + status,
+        "Hint: " + build.hint,
+        Button("Try to Unlock", decode_page),
+        Button("Back to Gallery", gallery),
+    ])
+
+
+def count_unlocked(builds: list[Build]) -> int:
+    """Counts how many builds are unlocked."""
+    total = 0
+    for build in builds:
+        if build.unlocked:
+            total = total + 1
+    return total
+
+
+def unlocked_value(builds: list[Build]) -> int:
+    """Adds up the prices of the unlocked builds."""
+    total = 0
+    for build in builds:
+        if build.unlocked:
+            total = total + build.price
+    return total
+
+
+@route
+def progress(state: State) -> Page:
+    """Shows how many builds you've unlocked."""
+    unlocked = count_unlocked(state.builds)
+    lines = [
+        "My Progress",
+        "Unlocked " + str(unlocked) + " of " + str(len(state.builds))
+        + " builds",
+        "Value of unlocked builds: $" + str(unlocked_value(state.builds)),
+    ]
+    if unlocked == len(state.builds):
+        lines.append("You cracked every build!")
+    lines.append(Button("Reset Progress", reset_progress))
+    lines.append(Button("Home", index))
+    return Page(state, lines)
+
+
+@route
+def reset_progress(state: State) -> Page:
+    """Locks every build again."""
+    for build in state.builds:
+        build.unlocked = False
+    return Page(state, [
+        "All builds are locked again.",
+        Button("My Progress", progress),
+        Button("Home", index),
+    ])
+
+
+@route
+def my_messages(state: State) -> Page:
+    """Lists the messages you've hidden this session."""
+    lines = ["My Hidden Messages"]
+    if len(state.messages) == 0:
+        lines.append("You haven't hidden any messages yet.")
+    for message in state.messages:
+        lines.append("- " + message)
+    lines.append(Button("Hide a Message", encode_page))
+    lines.append(Button("Home", index))
+    return Page(state, lines)
+
+
 # ---- Tests ----
 
 def new_state() -> State:
     """Starting state used in tests and to start the site."""
-    return State(make_builds(), 0, "gaming", 0, "", "", "", False)
+    return State(make_builds(), 0, "gaming", 0, "", "", "", False, [])
 
 
 # helpers
@@ -345,6 +454,9 @@ assert_equal(index(new_state()), Page(new_state(), [
     Button("Find My Build", "budget"),
     Button("Hide a Message", "encode_page"),
     Button("Build Gallery", "gallery"),
+    Button("My Progress", "progress"),
+    Button("My Messages", "my_messages"),
+    Button("About", "about"),
 ]))
 
 # budget
@@ -408,6 +520,7 @@ test_state = new_state()
 page = hide_message(test_state, "hi", "k")
 assert_equal(page.content[0], "Your message is hidden in this image. Key: k")
 assert_equal(unlock(page.content[1].url, "k"), "hi")
+assert_equal(test_state.messages, ["hi"])
 assert_equal(show_encoded(test_state).content[1], Image(lock("k", "hi")))
 
 # gallery + filter_gallery
@@ -416,10 +529,64 @@ test_state.builds[0].unlocked = True
 assert_equal(gallery(test_state).content[4],
              "Starter Gamer - $650 - UNLOCKED: Ryzen 5 5600, RX 7600, "
              "B550 board, 16GB DDR4, 1TB SSD, 550W PSU")
-assert_equal(gallery(test_state).content[5], "Mid Gamer - $1100 - locked")
-assert_equal(len(filter_gallery(test_state, True).content), 6)
+assert_equal(gallery(test_state).content[5],
+             Button("Details: Starter Gamer", "build_details",
+                    [Argument("build_index", 0)]))
+assert_equal(gallery(test_state).content[6], "Mid Gamer - $1100 - locked")
+assert_equal(len(filter_gallery(test_state, True).content), 7)
 assert_equal(test_state.only_unlocked, True)
 
+# about
+assert_equal(about(new_state()).content[0], "About PC Build Vault")
+assert_equal(about(new_state()).content[-1], Button("Home", "index"))
+
+# build_details
+test_state = new_state()
+assert_equal(build_details(test_state, 2, False), Page(test_state, [
+    "Top Gamer", "Tier: high", "Use case: gaming", "Price: $1900",
+    "Status: Locked", "Hint: AMD gaming CPU suffix",
+    Button("Try to Unlock", "decode_page"),
+    Button("Back to Gallery", "gallery"),
+]))
+assert_equal(test_state.current_build, 2)
+test_state.builds[2].unlocked = True
+assert_equal(build_details(test_state, 2, True).content[4],
+             "Status: Unlocked")
+assert_equal(test_state.only_unlocked, True)
+
+# count_unlocked + unlocked_value
+test_state = new_state()
+assert_equal(count_unlocked(test_state.builds), 0)
+assert_equal(unlocked_value(test_state.builds), 0)
+test_state.builds[0].unlocked = True
+test_state.builds[1].unlocked = True
+assert_equal(count_unlocked(test_state.builds), 2)
+assert_equal(unlocked_value(test_state.builds), 1750)
+
+# progress
+assert_equal(progress(test_state), Page(test_state, [
+    "My Progress", "Unlocked 2 of 6 builds",
+    "Value of unlocked builds: $1750",
+    Button("Reset Progress", "reset_progress"), Button("Home", "index"),
+]))
+all_done = new_state()
+for each_build in all_done.builds:
+    each_build.unlocked = True
+assert_equal(progress(all_done).content[3], "You cracked every build!")
+
+# reset_progress
+assert_equal(reset_progress(test_state).content[0],
+             "All builds are locked again.")
+assert_equal(count_unlocked(test_state.builds), 0)
+
+# my_messages
+assert_equal(my_messages(new_state()), Page(new_state(), [
+    "My Hidden Messages", "You haven't hidden any messages yet.",
+    Button("Hide a Message", "encode_page"), Button("Home", "index"),
+]))
+test_state = new_state()
+test_state.messages = ["one", "two"]
+assert_equal(my_messages(test_state).content[1:3], ["- one", "- two"])
 
 
 start_server(new_state())
